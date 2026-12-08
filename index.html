@@ -48,6 +48,10 @@ svg.gauge{width:100%;height:auto;display:block}
 .ghost{min-height:52px;padding:0 16px;border-radius:14px;border:2px solid #ffffff66;background:transparent;color:#fff;font-weight:700}
 .msg{margin:12px 0 0;padding:12px 14px;border-radius:12px;background:#ffffff22;color:#fff;font-size:15px;display:none}
 .msg.show{display:block}
+.lvl{height:6px;border-radius:3px;background:light-dark(#dde1ea,#1d2547);margin-top:8px;overflow:hidden}
+.lvl i{display:block;height:100%;width:0;background:var(--ok);transition:width .08s}
+.miclab{color:#fff;margin-top:14px}
+.pedal select{border-color:#ffffff55}
 .opts{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;margin-top:22px}
 label{display:block;font-weight:700;font-size:14px;margin-bottom:6px}
 select,input[type=number]{width:100%;min-height:48px;font:inherit;font-size:16px;padding:0 12px;border-radius:12px;border:2px solid light-dark(#c9cfdc,#2a3354);background:var(--panel);color:var(--ink)}
@@ -72,6 +76,7 @@ select,input[type=number]{width:100%;min-height:48px;font:inherit;font-size:16px
       <div class="note" id="note">–</div>
       <div class="status" id="status" aria-live="polite">Waiting</div>
       <div class="read"><span id="hz">— Hz</span><span id="cents">— cents</span></div>
+      <div class="lvl" title="Microphone level"><i id="lvl"></i></div>
     </div>
 
     <div class="strings" id="strings"></div>
@@ -81,6 +86,8 @@ select,input[type=number]{width:100%;min-height:48px;font:inherit;font-size:16px
       <button class="ghost" id="auto" aria-pressed="true">Auto string: on</button>
     </div>
     <p class="msg" id="msg"></p>
+    <label class="miclab" for="mic">Microphone</label>
+    <select id="mic"><option value="">Default microphone</option></select>
   </div>
 
   <div class="opts">
@@ -100,6 +107,7 @@ select,input[type=number]{width:100%;min-height:48px;font:inherit;font-size:16px
       <li>Tap <b>Start listening</b> and allow the microphone.</li>
       <li>Pluck one string. Needle left = too low (tighten). Needle right = too high (loosen).</li>
       <li>When the box glows green, that string is in tune.</li>
+      <li>The thin green bar shows how loud the mic hears you. If it doesn't move when you play, pick another microphone from the list.</li>
       <li>No microphone? Tap a string button to hear its note and tune by ear.</li>
     </ol>
   </div>
@@ -185,7 +193,11 @@ function showMsg(t){$('msg').textContent=t;$('msg').classList.add('show');}
 async function start(){
   try{
     if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)throw new Error('none');
-    stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+    const dev=$('mic').value;
+    const audio={echoCancellation:false,noiseSuppression:false,autoGainControl:true};
+    if(dev)audio.deviceId={exact:dev};
+    stream=await navigator.mediaDevices.getUserMedia({audio});
+    listMics();
     const c=ensureCtx();
     const src=c.createMediaStreamSource(stream);
     analyser=c.createAnalyser();analyser.fftSize=4096;
@@ -200,6 +212,7 @@ async function start(){
 }
 function stop(){
   cancelAnimationFrame(raf);
+  $('lvl').style.width='0';
   if(stream)stream.getTracks().forEach(t=>t.stop());
   stream=null;analyser=null;
   $('go').textContent='Start listening';$('go').classList.remove('live');
@@ -207,18 +220,32 @@ function stop(){
 }
 $('go').addEventListener('click',()=>{stream?stop():start();});
 
+async function listMics(){
+  try{
+    const cur=$('mic').value;
+    const devs=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='audioinput');
+    const sel=$('mic');sel.textContent='';
+    const o0=document.createElement('option');o0.value='';o0.textContent='Default microphone';sel.appendChild(o0);
+    devs.forEach((d,i)=>{if(d.deviceId==='default'||d.deviceId==='communications')return;const o=document.createElement('option');o.value=d.deviceId;o.textContent=d.label||('Microphone '+(i+1));sel.appendChild(o);});
+    sel.value=cur;
+  }catch(e){}
+}
+$('mic').addEventListener('change',()=>{if(stream){stop();start();}});
+
 // pitch detection: autocorrelation with parabolic interpolation
 function detect(b,sr){
-  let rms=0;for(let i=0;i<b.length;i++)rms+=b[i]*b[i];
-  rms=Math.sqrt(rms/b.length);if(rms<0.01)return -1;
-  let s=0,e=b.length-1;const th=0.2;
+  let rms=0,pk=0;for(let i=0;i<b.length;i++){rms+=b[i]*b[i];const v=Math.abs(b[i]);if(v>pk)pk=v;}
+  rms=Math.sqrt(rms/b.length);
+  $('lvl').style.width=Math.min(100,rms*600)+'%';
+  if(rms<0.002)return -1;
+  let s=0,e=b.length-1;const th=0.2*pk;
   for(let i=0;i<b.length/2;i++)if(Math.abs(b[i])<th){s=i;break;}
   for(let i=1;i<b.length/2;i++)if(Math.abs(b[b.length-i])<th){e=b.length-i;break;}
-  const x=b.slice(s,e),n=x.length,c=new Float32Array(n);
-  for(let l=0;l<n;l++){let sum=0;for(let i=0;i<n-l;i++)sum+=x[i]*x[i+l];c[l]=sum;}
-  let d=0;while(d<n-1&&c[d]>c[d+1])d++;
-  let mx=-1,T=-1;for(let i=d;i<n;i++)if(c[i]>mx){mx=c[i];T=i;}
-  if(T<=0||T>=n-1)return -1;
+  const x=b.slice(s,e),n=x.length,maxLag=Math.min(n,Math.ceil(sr/55)+2),c=new Float32Array(maxLag);
+  for(let l=0;l<maxLag;l++){let sum=0;for(let i=0;i<n-l;i++)sum+=x[i]*x[i+l];c[l]=sum;}
+  let d=0;while(d<maxLag-1&&c[d]>c[d+1])d++;
+  let mx=-1,T=-1;for(let i=d;i<maxLag;i++)if(c[i]>mx){mx=c[i];T=i;}
+  if(T<=0||T>=maxLag-1||mx<c[0]*0.3)return -1;
   const a=(c[T-1]+c[T+1]-2*c[T])/2,bb=(c[T+1]-c[T-1])/2;
   if(a)T=T-bb/(2*a);
   return sr/T;
