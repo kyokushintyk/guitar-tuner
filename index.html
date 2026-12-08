@@ -52,7 +52,7 @@ svg.gauge{width:100%;height:auto;display:block}
 .lvl i{display:block;height:100%;width:0;background:var(--ok);transition:width .08s}
 .miclab{color:#fff;margin-top:14px}
 .pedal select{border-color:#ffffff55}
-.opts{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;margin-top:22px}
+.opts{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:14px;margin-top:22px}
 label{display:block;font-weight:700;font-size:14px;margin-bottom:6px}
 select,input[type=number]{width:100%;min-height:48px;font:inherit;font-size:16px;padding:0 12px;border-radius:12px;border:2px solid light-dark(#c9cfdc,#2a3354);background:var(--panel);color:var(--ink)}
 .help{margin-top:26px;color:var(--mute);font-size:15px}
@@ -98,6 +98,10 @@ select,input[type=number]{width:100%;min-height:48px;font:inherit;font-size:16px
     <div>
       <label for="a4">Reference pitch, A (Hz)</label>
       <input id="a4" type="number" min="420" max="460" step="1" value="440">
+    </div>
+    <div>
+      <label for="sens">Mic sensitivity</label>
+      <select id="sens"><option value="low">Low (noisy room)</option><option value="medium">Medium</option><option value="high">High (quiet room)</option></select>
     </div>
   </div>
 
@@ -181,11 +185,11 @@ $('strings').addEventListener('click',e=>{
 function setAuto(){
   $('auto').textContent='Auto string: '+(auto?'on':'off');
   $('auto').setAttribute('aria-pressed',auto);
-  if(auto){selected=-1;renderStrings();}
+  if(auto){selected=-1;lockT=-1;renderStrings();}
 }
 $('auto').addEventListener('click',()=>{auto=!auto;setAuto();});
 
-$('tuning').addEventListener('change',e=>{tuningName=e.target.value;store.set('gt-tuning',tuningName);selected=-1;renderStrings();});
+$('tuning').addEventListener('change',e=>{tuningName=e.target.value;store.set('gt-tuning',tuningName);selected=-1;lockT=-1;renderStrings();});
 $('a4').addEventListener('change',e=>{let v=Math.round(+e.target.value);if(!(v>=420&&v<=460))v=440;a4=v;e.target.value=v;store.set('gt-a4',v);});
 
 function showMsg(t){$('msg').textContent=t;$('msg').classList.add('show');}
@@ -200,7 +204,7 @@ async function start(){
     listMics();
     const c=ensureCtx();
     const src=c.createMediaStreamSource(stream);
-    analyser=c.createAnalyser();analyser.fftSize=4096;
+    analyser=c.createAnalyser();analyser.fftSize=8192;
     src.connect(analyser);
     buf=new Float32Array(analyser.fftSize);
     $('go').textContent='Stop listening';$('go').classList.add('live');
@@ -232,42 +236,50 @@ async function listMics(){
 }
 $('mic').addEventListener('change',()=>{if(stream){stop();start();}});
 
-// pitch detection: autocorrelation with parabolic interpolation
+// pitch detection: YIN (robust against overtones on acoustic guitars)
+const GATES={low:0.01,medium:0.004,high:0.0015};
+let gate=GATES[store.get('gt-sens','medium')]||GATES.medium;
 function detect(b,sr){
-  let rms=0,pk=0;for(let i=0;i<b.length;i++){rms+=b[i]*b[i];const v=Math.abs(b[i]);if(v>pk)pk=v;}
+  let rms=0;for(let i=0;i<b.length;i++)rms+=b[i]*b[i];
   rms=Math.sqrt(rms/b.length);
   $('lvl').style.width=Math.min(100,rms*600)+'%';
-  if(rms<0.002)return -1;
-  let s=0,e=b.length-1;const th=0.2*pk;
-  for(let i=0;i<b.length/2;i++)if(Math.abs(b[i])<th){s=i;break;}
-  for(let i=1;i<b.length/2;i++)if(Math.abs(b[b.length-i])<th){e=b.length-i;break;}
-  const x=b.slice(s,e),n=x.length,maxLag=Math.min(n,Math.ceil(sr/55)+2),c=new Float32Array(maxLag);
-  for(let l=0;l<maxLag;l++){let sum=0;for(let i=0;i<n-l;i++)sum+=x[i]*x[i+l];c[l]=sum;}
-  let d=0;while(d<maxLag-1&&c[d]>c[d+1])d++;
-  let mx=-1,T=-1;for(let i=d;i<maxLag;i++)if(c[i]>mx){mx=c[i];T=i;}
-  if(T<=0||T>=maxLag-1||mx<c[0]*0.3)return -1;
-  const a=(c[T-1]+c[T+1]-2*c[T])/2,bb=(c[T+1]-c[T-1])/2;
-  if(a)T=T-bb/(2*a);
-  return sr/T;
+  if(rms<gate)return -1;
+  const W=b.length>>1,tMin=Math.floor(sr/1000),tMax=Math.min(W-1,Math.ceil(sr/70));
+  const d=new Float32Array(tMax+2);
+  for(let t=1;t<=tMax+1;t++){let s=0;for(let i=0;i<W;i++){const x=b[i]-b[i+t];s+=x*x;}d[t]=s;}
+  d[0]=1;let run=0;
+  for(let t=1;t<=tMax+1;t++){run+=d[t];d[t]=run?d[t]*t/run:1;}
+  let tau=-1;
+  for(let t=tMin;t<=tMax;t++){if(d[t]<0.12){while(t+1<=tMax&&d[t+1]<d[t])t++;tau=t;break;}}
+  if(tau<0){let m=1,mt=-1;for(let t=tMin;t<=tMax;t++)if(d[t]<m){m=d[t];mt=t;}if(m<0.25)tau=mt;else return -1;}
+  const x0=d[tau-1],x1=d[tau],x2=d[tau+1],den=x0+x2-2*x1;
+  const tt=den?tau+(x0-x2)/(2*den):tau;
+  return sr/tt;
 }
 
+let lastF=0,lastAt=0,smooth=null,lockT=-1,switchCount=0,inTune=false;
 function loop(){
   if(!analyser)return;
   analyser.getFloatTimeDomainData(buf);
-  const f=detect(buf,ctx.sampleRate);
-  if(f>60&&f<1400){hist.push(f);if(hist.length>5)hist.shift();}
-  else if(f===-1){hist=[];}
-  if(hist.length>=3){const m=[...hist].sort((p,q)=>p-q)[hist.length>>1];show(m);}
-  else show(null);
+  const f=detect(buf,ctx.sampleRate),now=performance.now();
+  if(f>70&&f<1000){
+    if(hist.length){const med=[...hist].sort((p,q)=>p-q)[hist.length>>1];if(Math.abs(1200*Math.log2(f/med))>150)hist=[];}
+    hist.push(f);if(hist.length>7)hist.shift();
+    if(hist.length>=3){lastF=[...hist].sort((p,q)=>p-q)[hist.length>>1];lastAt=now;show(lastF,false);}
+  }else{
+    hist=[];
+    if(lastF&&now-lastAt<1500)show(lastF,true);
+    else{lastF=0;smooth=null;show(null);}
+  }
   raf=requestAnimationFrame(loop);
 }
 
-function show(f){
+function show(f,held){
   const scr=$('screen'),st=$('status');
   if(!f){
     $('needle').style.transform='rotate(0deg)';
     $('note').textContent='–';$('hz').textContent='— Hz';$('cents').textContent='— cents';
-    st.textContent=stream?'Pluck a string':'Waiting';st.className='status';scr.classList.remove('in');
+    st.textContent=stream?'Pluck a string':'Waiting';st.className='status';scr.classList.remove('in');inTune=false;
     document.querySelectorAll('.str.hit').forEach(b=>b.classList.remove('hit'));
     return;
   }
@@ -276,9 +288,14 @@ function show(f){
   if(auto||selected<0){
     let best=0,bd=1e9;
     t.forEach((m,i)=>{const dd=Math.abs(1200*Math.log2(f/freq(m)));if(dd<bd){bd=dd;best=i;}});
-    target=best;
+    if(lockT<0||held){lockT=lockT<0?best:lockT;}
+    else if(best!==lockT){if(++switchCount>=4){lockT=best;switchCount=0;smooth=null;}}
+    else switchCount=0;
+    target=lockT;
   }else target=selected;
-  const tm=t[target],cents=1200*Math.log2(f/freq(tm));
+  const tm=t[target],raw=1200*Math.log2(f/freq(tm));
+  smooth=smooth===null||Math.abs(raw-smooth)>40?raw:smooth+0.25*(raw-smooth);
+  const cents=smooth;
   const heard=Math.round(12*Math.log2(f/a4)+69);
   const shown=Math.abs(cents)<=60?tm:heard;
   $('note').innerHTML=`${nameOf(shown)}<sub>${octOf(shown)}</sub>`;
@@ -286,13 +303,15 @@ function show(f){
   const cc=Math.max(-50,Math.min(50,cents));
   $('cents').textContent=(cents>0?'+':'')+Math.round(cents)+' cents';
   $('needle').style.transform=`rotate(${(cc/50*60).toFixed(1)}deg)`;
-  const ok=Math.abs(cents)<=4;
-  scr.classList.toggle('in',ok);
-  if(ok){st.textContent='In tune';st.className='status ok';}
+  inTune=inTune?Math.abs(cents)<=6:Math.abs(cents)<=3;
+  scr.classList.toggle('in',inTune);
+  if(inTune){st.textContent='In tune';st.className='status ok';}
   else if(cents<0){st.textContent=cents<-60?'Way too low: tighten':'Too low: tighten';st.className='status flat';}
   else{st.textContent=cents>60?'Way too high: loosen':'Too high: loosen';st.className='status sharp';}
-  document.querySelectorAll('.str').forEach(b=>b.classList.toggle('hit',+b.dataset.i===target&&ok));
+  document.querySelectorAll('.str').forEach(b=>b.classList.toggle('hit',+b.dataset.i===target&&inTune));
 }
+$('sens').value=store.get('gt-sens','medium');
+$('sens').addEventListener('change',e=>{gate=GATES[e.target.value]||GATES.medium;store.set('gt-sens',e.target.value);});
 }
 </script>
 </body>
