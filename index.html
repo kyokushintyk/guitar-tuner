@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Guitar Tuner</title>
+<meta name="claude:search" content="A guitar tuner that listens through the microphone and shows whether each string is flat, sharp or in tune on a large needle gauge. It also plays plucked reference notes for tuning by ear. Includes standard, drop D, half-step down, DADGAD, open G and open D tunings, like a stage pedal tuner.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..900&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a working stage tool, confident and quick to read at arm's length
+   IDEA: a painted stompbox pedal tuner sitting on the floor
+   PICTURE: the pedal itself: big note, needle gauge, six string buttons
+   COLOUR and TYPE: cobalt pedal body, off-white display, signal orange for "off", bright white glow when in tune; Archivo wide
+   LAYOUT: one centred pedal, controls under it, stacked on phones */
+:root{color-scheme:light dark;--bg:light-dark(#e9ecf2,#0c1020);--ink:light-dark(#141824,#e8ebf4);--body:#1f45c9;--body2:#17359e;--panel:light-dark(#f6f7fa,#0f1530);--pink:light-dark(#141824,#e8ebf4);--off:#ff5a1f;--ok:#12b886;--mute:light-dark(#5b6275,#9aa3bd)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Archivo,system-ui,sans-serif;overflow-x:clip}
+button{font:inherit;cursor:pointer}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--off);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+.wrap{max-width:560px;margin:0 auto;padding:clamp(16px,4vw,40px) 16px 48px}
+h1{font-size:clamp(28px,6vw,40px);line-height:1.05;margin:0 0 4px;font-stretch:115%;font-weight:850}
+.sub{margin:0 0 20px;color:var(--mute)}
+.pedal{background:linear-gradient(160deg,var(--body),var(--body2));border-radius:26px;padding:18px;box-shadow:0 18px 40px -18px #0b1a5c,inset 0 2px 0 #ffffff33}
+.screen{background:var(--panel);border-radius:16px;padding:14px 14px 10px;text-align:center;box-shadow:inset 0 2px 8px #00000030;transition:box-shadow .2s}
+.screen.in{box-shadow:inset 0 2px 8px #00000030,0 0 0 4px var(--ok)}
+.note{font-size:clamp(64px,20vw,104px);font-weight:900;font-stretch:112%;line-height:1;margin:4px 0 0}
+.note sub{font-size:.3em;font-weight:700;vertical-align:baseline}
+.read{display:flex;justify-content:space-between;gap:8px;font-size:15px;color:var(--mute);font-variant-numeric:tabular-nums;white-space:nowrap}
+.status{font-weight:800;font-size:18px;margin:2px 0 4px;min-height:27px}
+.status.flat,.status.sharp{color:var(--off)}.status.ok{color:var(--ok)}
+svg.gauge{width:100%;height:auto;display:block}
+.needle{transition:transform .12s ease-out;transform-origin:150px 150px}
+.strings{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;margin-top:16px}
+.str{min-height:56px;border:0;border-radius:12px;background:#ffffff1f;color:#fff;font-weight:800;font-size:18px;display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1.1;box-shadow:inset 0 -3px 0 #00000033}
+.str small{font-size:11px;font-weight:600;opacity:.8}
+.str.on{background:#fff;color:var(--body2)}
+.str.hit{background:var(--ok);color:#fff}
+.foot{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px;align-items:center}
+.big{flex:1 1 200px;min-height:52px;border:0;border-radius:14px;background:#fff;color:var(--body2);font-weight:850;font-size:18px}
+.big.live{background:var(--off);color:#fff}
+.ghost{min-height:52px;padding:0 16px;border-radius:14px;border:2px solid #ffffff66;background:transparent;color:#fff;font-weight:700}
+.msg{margin:12px 0 0;padding:12px 14px;border-radius:12px;background:#ffffff22;color:#fff;font-size:15px;display:none}
+.msg.show{display:block}
+.opts{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;margin-top:22px}
+label{display:block;font-weight:700;font-size:14px;margin-bottom:6px}
+select,input[type=number]{width:100%;min-height:48px;font:inherit;font-size:16px;padding:0 12px;border-radius:12px;border:2px solid light-dark(#c9cfdc,#2a3354);background:var(--panel);color:var(--ink)}
+.help{margin-top:26px;color:var(--mute);font-size:15px}
+.help h2{font-size:18px;color:var(--ink);margin:0 0 6px}
+.help ol{padding-left:20px;margin:0}
+@media(max-width:600px){.opts{grid-template-columns:1fr}.str{min-height:52px;font-size:16px}}
+</style>
+<div class="wrap">
+  <h1>Guitar tuner</h1>
+  <p class="sub">Tap <b>Start listening</b>, then pluck one string at a time.</p>
+
+  <div class="pedal">
+    <div class="screen" id="screen">
+      <svg class="gauge" viewBox="0 0 300 170" aria-hidden="true">
+        <g id="ticks"></g>
+        <text x="30" y="166" font-size="13" fill="currentColor" opacity=".6">flat</text>
+        <text x="270" y="166" font-size="13" fill="currentColor" opacity=".6" text-anchor="end">sharp</text>
+        <g class="needle" id="needle"><line x1="150" y1="150" x2="150" y2="30" stroke="var(--off)" stroke-width="4" stroke-linecap="round"/></g>
+        <circle cx="150" cy="150" r="9" fill="currentColor"/>
+      </svg>
+      <div class="note" id="note">–</div>
+      <div class="status" id="status" aria-live="polite">Waiting</div>
+      <div class="read"><span id="hz">— Hz</span><span id="cents">— cents</span></div>
+    </div>
+
+    <div class="strings" id="strings"></div>
+
+    <div class="foot">
+      <button class="big" id="go">Start listening</button>
+      <button class="ghost" id="auto" aria-pressed="true">Auto string: on</button>
+    </div>
+    <p class="msg" id="msg"></p>
+  </div>
+
+  <div class="opts">
+    <div>
+      <label for="tuning">Tuning</label>
+      <select id="tuning"></select>
+    </div>
+    <div>
+      <label for="a4">Reference pitch, A (Hz)</label>
+      <input id="a4" type="number" min="420" max="460" step="1" value="440">
+    </div>
+  </div>
+
+  <div class="help">
+    <h2>How to use it</h2>
+    <ol>
+      <li>Tap <b>Start listening</b> and allow the microphone.</li>
+      <li>Pluck one string. Needle left = too low (tighten). Needle right = too high (loosen).</li>
+      <li>When the box glows green, that string is in tune.</li>
+      <li>No microphone? Tap a string button to hear its note and tune by ear.</li>
+    </ol>
+  </div>
+</div>
+
+<script>
+{
+const NAMES=['C','C♯','D','E♭','E','F','F♯','G','G♯','A','B♭','B'];
+const TUNINGS={
+  'Standard (E A D G B E)':[40,45,50,55,59,64],
+  'Drop D (D A D G B E)':[38,45,50,55,59,64],
+  'Half step down (E♭ A♭ D♭ G♭ B♭ E♭)':[39,44,49,54,58,63],
+  'DADGAD':[38,45,50,55,57,62],
+  'Open G (D G D G B D)':[38,43,50,55,59,62],
+  'Open D (D A D F♯ A D)':[38,45,50,54,57,62]
+};
+const $=id=>document.getElementById(id);
+const store={get(k,d){try{return localStorage.getItem(k)??d}catch(e){return d}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
+
+let tuningName=store.get('gt-tuning','Standard (E A D G B E)');
+if(!TUNINGS[tuningName])tuningName='Standard (E A D G B E)';
+let a4=+store.get('gt-a4',440)||440;
+let selected=-1,auto=true,ctx=null,analyser=null,stream=null,raf=0,buf=null,hist=[];
+
+const freq=m=>a4*Math.pow(2,(m-69)/12);
+const nameOf=m=>NAMES[((m%12)+12)%12];
+const octOf=m=>Math.floor(m/12)-1;
+
+// gauge ticks
+$('ticks').innerHTML=Array.from({length:11},(_,i)=>{
+  const c=-50+i*10,a=(c/50)*60*Math.PI/180,r1=i===5?108:116,r2=126;
+  const x1=150+r1*Math.sin(a),y1=150-r1*Math.cos(a),x2=150+r2*Math.sin(a),y2=150-r2*Math.cos(a);
+  return `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${i===5?'var(--ok)':'currentColor'}" stroke-width="${i===5?5:2}" opacity="${i===5?1:.45}" stroke-linecap="round"/>`;
+}).join('');
+
+$('tuning').innerHTML=Object.keys(TUNINGS).map(n=>`<option${n===tuningName?' selected':''}>${n}</option>`).join('');
+$('a4').value=a4;
+
+function renderStrings(){
+  const t=TUNINGS[tuningName];
+  $('strings').innerHTML=t.map((m,i)=>`<button class="str${i===selected?' on':''}" data-i="${i}" aria-label="String ${6-i}, ${nameOf(m)}"><span>${nameOf(m)}</span><small>${6-i}</small></button>`).join('');
+}
+renderStrings();
+
+function ensureCtx(){
+  if(!ctx){const AC=window.AudioContext||window.webkitAudioContext;ctx=new AC();}
+  if(ctx.state==='suspended')ctx.resume();
+  return ctx;
+}
+
+// plucked-string reference tone (Karplus-Strong)
+function pluck(f){
+  try{
+    const c=ensureCtx(),sr=c.sampleRate,len=Math.floor(sr*2.2),b=c.createBuffer(1,len,sr),d=b.getChannelData(0);
+    const N=Math.max(2,Math.round(sr/f));
+    for(let i=0;i<N;i++)d[i]=Math.random()*2-1;
+    for(let i=N;i<len;i++)d[i]=0.4985*(d[i-N]+d[i-N+1]);
+    const s=c.createBufferSource(),g=c.createGain();
+    s.buffer=b;g.gain.value=0.6;s.connect(g).connect(c.destination);s.start();
+  }catch(e){showMsg('Sound could not play in this browser.');}
+}
+
+$('strings').addEventListener('click',e=>{
+  const b=e.target.closest('.str');if(!b)return;
+  const i=+b.dataset.i;
+  selected=i;auto=false;setAuto();
+  renderStrings();
+  pluck(freq(TUNINGS[tuningName][i]));
+});
+
+function setAuto(){
+  $('auto').textContent='Auto string: '+(auto?'on':'off');
+  $('auto').setAttribute('aria-pressed',auto);
+  if(auto){selected=-1;renderStrings();}
+}
+$('auto').addEventListener('click',()=>{auto=!auto;setAuto();});
+
+$('tuning').addEventListener('change',e=>{tuningName=e.target.value;store.set('gt-tuning',tuningName);selected=-1;renderStrings();});
+$('a4').addEventListener('change',e=>{let v=Math.round(+e.target.value);if(!(v>=420&&v<=460))v=440;a4=v;e.target.value=v;store.set('gt-a4',v);});
+
+function showMsg(t){$('msg').textContent=t;$('msg').classList.add('show');}
+
+async function start(){
+  try{
+    if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)throw new Error('none');
+    stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+    const c=ensureCtx();
+    const src=c.createMediaStreamSource(stream);
+    analyser=c.createAnalyser();analyser.fftSize=4096;
+    src.connect(analyser);
+    buf=new Float32Array(analyser.fftSize);
+    $('go').textContent='Stop listening';$('go').classList.add('live');
+    $('msg').classList.remove('show');
+    loop();
+  }catch(e){
+    showMsg('The microphone is blocked here. Open this tuner from the downloaded file or a web link in Chrome or Safari, then allow the mic. You can still tap a string button to hear its note and tune by ear.');
+  }
+}
+function stop(){
+  cancelAnimationFrame(raf);
+  if(stream)stream.getTracks().forEach(t=>t.stop());
+  stream=null;analyser=null;
+  $('go').textContent='Start listening';$('go').classList.remove('live');
+  show(null);
+}
+$('go').addEventListener('click',()=>{stream?stop():start();});
+
+// pitch detection: autocorrelation with parabolic interpolation
+function detect(b,sr){
+  let rms=0;for(let i=0;i<b.length;i++)rms+=b[i]*b[i];
+  rms=Math.sqrt(rms/b.length);if(rms<0.01)return -1;
+  let s=0,e=b.length-1;const th=0.2;
+  for(let i=0;i<b.length/2;i++)if(Math.abs(b[i])<th){s=i;break;}
+  for(let i=1;i<b.length/2;i++)if(Math.abs(b[b.length-i])<th){e=b.length-i;break;}
+  const x=b.slice(s,e),n=x.length,c=new Float32Array(n);
+  for(let l=0;l<n;l++){let sum=0;for(let i=0;i<n-l;i++)sum+=x[i]*x[i+l];c[l]=sum;}
+  let d=0;while(d<n-1&&c[d]>c[d+1])d++;
+  let mx=-1,T=-1;for(let i=d;i<n;i++)if(c[i]>mx){mx=c[i];T=i;}
+  if(T<=0||T>=n-1)return -1;
+  const a=(c[T-1]+c[T+1]-2*c[T])/2,bb=(c[T+1]-c[T-1])/2;
+  if(a)T=T-bb/(2*a);
+  return sr/T;
+}
+
+function loop(){
+  if(!analyser)return;
+  analyser.getFloatTimeDomainData(buf);
+  const f=detect(buf,ctx.sampleRate);
+  if(f>60&&f<1400){hist.push(f);if(hist.length>5)hist.shift();}
+  else if(f===-1){hist=[];}
+  if(hist.length>=3){const m=[...hist].sort((p,q)=>p-q)[hist.length>>1];show(m);}
+  else show(null);
+  raf=requestAnimationFrame(loop);
+}
+
+function show(f){
+  const scr=$('screen'),st=$('status');
+  if(!f){
+    $('needle').style.transform='rotate(0deg)';
+    $('note').textContent='–';$('hz').textContent='— Hz';$('cents').textContent='— cents';
+    st.textContent=stream?'Pluck a string':'Waiting';st.className='status';scr.classList.remove('in');
+    document.querySelectorAll('.str.hit').forEach(b=>b.classList.remove('hit'));
+    return;
+  }
+  const t=TUNINGS[tuningName];
+  let target;
+  if(auto||selected<0){
+    let best=0,bd=1e9;
+    t.forEach((m,i)=>{const dd=Math.abs(1200*Math.log2(f/freq(m)));if(dd<bd){bd=dd;best=i;}});
+    target=best;
+  }else target=selected;
+  const tm=t[target],cents=1200*Math.log2(f/freq(tm));
+  const heard=Math.round(12*Math.log2(f/a4)+69);
+  const shown=Math.abs(cents)<=60?tm:heard;
+  $('note').innerHTML=`${nameOf(shown)}<sub>${octOf(shown)}</sub>`;
+  $('hz').textContent=f.toFixed(1)+' Hz';
+  const cc=Math.max(-50,Math.min(50,cents));
+  $('cents').textContent=(cents>0?'+':'')+Math.round(cents)+' cents';
+  $('needle').style.transform=`rotate(${(cc/50*60).toFixed(1)}deg)`;
+  const ok=Math.abs(cents)<=4;
+  scr.classList.toggle('in',ok);
+  if(ok){st.textContent='In tune';st.className='status ok';}
+  else if(cents<0){st.textContent=cents<-60?'Way too low: tighten':'Too low: tighten';st.className='status flat';}
+  else{st.textContent=cents>60?'Way too high: loosen':'Too high: loosen';st.className='status sharp';}
+  document.querySelectorAll('.str').forEach(b=>b.classList.toggle('hit',+b.dataset.i===target&&ok));
+}
+}
+</script>
+</body>
+</html>
